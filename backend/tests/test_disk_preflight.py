@@ -212,3 +212,29 @@ def test_cookies_are_still_tried_when_anonymous_extraction_fails(tmp_path, monke
 
     assert os.path.exists(target)
     assert seen == [False, False, False, True], "the cookie pass never ran after the anonymous clients failed"
+
+
+def test_a_logged_out_response_cannot_overwrite_the_exported_cookies(tmp_path, monkeypatch):
+    """26-11-2026: yt-dlp saved a jar YouTube had just logged out over storage/secrets/cookies.txt,
+    deleting the sign-in cookies, so every later download failed. Each run gets a copy now."""
+    from services import youtube
+
+    _storage_with_cookies(tmp_path, monkeypatch)
+    original = tmp_path / "storage" / "secrets" / "cookies.txt"
+    before = original.read_text(encoding="utf-8")
+    used = []
+
+    def refuse(opts):
+        if not opts.get("cookiefile"):
+            raise OSError("sign in to confirm you're not a bot")
+        used.append(opts["cookiefile"])
+        with open(opts["cookiefile"], "w", encoding="utf-8") as f:  # what yt-dlp does on close
+            f.write("#Netscape\n# logged out\n")
+
+    monkeypatch.setattr(youtube.yt_dlp, "YoutubeDL", lambda opts: _FakeJar(opts, refuse, []))
+
+    youtube.download_youtube("https://youtu.be/abcdef", 9905)
+
+    assert original.read_text(encoding="utf-8") == before
+    assert used and os.path.abspath(used[0]) != os.path.abspath(str(original))
+    assert not os.path.exists(used[0]), "the per-run copy was left behind"

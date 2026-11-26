@@ -29,6 +29,20 @@ def _resolve_js_runtime(node_path: str = "") -> str:
     return ""
 
 
+def _scratch_cookie_copy(cookies_path: str, output_dir) -> str:
+    """A private copy of the exported cookie jar for one yt-dlp run, next to the original.
+
+    Kept beside the original (storage/secrets, never served) rather than in the job folder.
+    `output_dir` only makes the name unique per job.
+    """
+    import tempfile
+    folder = os.path.dirname(os.path.abspath(cookies_path))
+    fd, copy = tempfile.mkstemp(prefix=f".run-{Path(output_dir).name}-", suffix=".txt", dir=folder)
+    os.close(fd)
+    shutil.copyfile(cookies_path, copy)
+    return copy
+
+
 def _remove_partials(output_dir: Path):
     for partial in list(output_dir.glob("*.part*")) + list(output_dir.glob("*.ytdl")):
         try:
@@ -118,7 +132,10 @@ def download_youtube(url: str, job_id: int, progress_callback: Optional[Callable
         ydl_opts['user_agent'] = cookie_user_agent if use_cookies else user_agents[client]
 
         if use_cookies:
-            ydl_opts['cookiefile'] = cookies_path
+            # yt-dlp writes the jar back when it finishes. A response that logs the session
+            # out came back as a jar with the sign-in cookies deleted, and that overwrote the
+            # exported file (26-11-2026: 27 cookies -> 12). It gets a throwaway copy instead.
+            ydl_opts['cookiefile'] = _scratch_cookie_copy(cookies_path, output_dir)
 
         _last_hook_pct = [-1]
 
@@ -187,6 +204,13 @@ def download_youtube(url: str, job_id: int, progress_callback: Optional[Callable
             _remove_partials(output_dir)
             # Continue to next client
             continue
+        finally:
+            scratch = ydl_opts.get('cookiefile')
+            if scratch and scratch != cookies_path and os.path.exists(scratch):
+                try:
+                    os.remove(scratch)
+                except OSError:
+                    pass
     else:
         # All clients failed
         if last_exception:
