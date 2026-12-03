@@ -6,7 +6,9 @@ Whisper, YOLO. Runs on the owner's Windows machine as two processes: the API
 (`backend/main.py`, NSSM service) and the worker (`backend/worker.py`).
 
 Longer notes for agents live in `.memory/` (`PROJECT.md`, `STATE.md`,
-`HANDOFF.md`). Read `STATE.md` before changing the pipeline.
+`HANDOFF.md`). Read `HANDOFF.md` for the latest operational snapshot and
+`STATE.md` before changing the pipeline. A live job can advance after a handoff
+is written; verify its current status in `storage/app.db` and `pipeline.log`.
 
 ## Layout
 

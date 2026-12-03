@@ -26,6 +26,16 @@ logger = logging.getLogger(__name__)
 PARAMS = {"speed": 1.02, "semitones": 1.5, "hue": 6, "saturation": 1.05}
 
 
+def _true_peak_limit() -> float:
+    """The loudnorm true-peak ceiling as a linear sample ceiling for alimiter.
+
+    The render normalises to ``LOUDNORM_TARGET_TP`` (dBTP); this pass adds EQ
+    after that stage, so the same ceiling has to be enforced again here.
+    """
+    from services.audio_polish import LOUDNORM_TARGET_TP
+    return 10 ** (LOUDNORM_TARGET_TP / 20.0)
+
+
 def apply_anti_fingerprint(input_path: str, output_path: str | None = None) -> str:
     """
     Applies anti-copyright transformations to *input_path* and writes the result
@@ -97,7 +107,15 @@ def _run_transform(src: str, dst: str) -> None:
         f"aresample={work_rate},"
         f"atempo={1.0 / pitch_factor:.6f},"
         f"equalizer=f=100:t=h:width=200:g=2,"
-        f"equalizer=f=8000:t=h:width=2000:g=-2"
+        f"equalizer=f=8000:t=h:width=2000:g=-2,"
+        # The +2 dB low shelf above is applied AFTER the loudnorm stage that set
+        # the -1.5 dBTP ceiling, so the delivered file measured above it: -0.7
+        # dBTP on the EQ alone and -0.3 dBTP for loudnorm(-1.5) + EQ, which is
+        # the -0.04 dBTP the quality check reported. A brickwall limiter at the
+        # linear equivalent of the ceiling restores it; `level=false` keeps
+        # alimiter from re-normalising quiet audio, and `latency=true` keeps the
+        # track aligned with the burned-in captions.
+        f"alimiter=limit={_true_peak_limit():.4f}:level=false:latency=true"
     )
 
     cmd = [

@@ -46,7 +46,13 @@ def test_an_incoherent_clip_is_pulled_down_hard():
     assert cj.apply_penalties(0.8, dims, "keep", 40) < good - 0.25
 
 
-def test_reject_and_context_dependence_cost_score_and_preferred_length_earns_some():
+def test_reject_and_context_dependence_cost_score_and_preferred_length_earns_some(monkeypatch):
+    # The length bonus is a policy a deployer can retune through .env, so pin the
+    # shipped range here: this checks the penalty logic, not the local config.
+    from config import settings as cfg
+
+    monkeypatch.setattr(cfg, "MIN_CLIP_SECONDS", 30, raising=False)
+    monkeypatch.setattr(cfg, "MAX_CLIP_SECONDS", 60, raising=False)
     dims = {n: 8 for n in cj.DIMENSIONS}
     base = cj.apply_penalties(0.7, dims, "keep", 20)
     assert cj.apply_penalties(0.7, dims, "reject", 20) < base

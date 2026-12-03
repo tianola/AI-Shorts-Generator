@@ -83,6 +83,97 @@ def detect_faces_in_frame(frame: np.ndarray) -> List[Tuple[int, int, int, int]]:
 
     return []
 
+# ffmpeg's expression evaluator refuses a long crop trajectory long before any
+# time limit: measured on ffmpeg 9.0.2, crop's x expression stops configuring at
+# about 100 nested if() levels (95 summed clip() terms). A 60 s clip sampled
+# every 0.5 s yields 120+ keyframes, and each cut adds a hold keyframe, so the
+# whole vertical conversion failed on job 121's longer clips and the fallback
+# left 1920x960 output. Decimate to this many keyframes first: 40 levels
+# configure comfortably, with headroom on every ffmpeg build in use.
+MAX_CROP_KEYFRAMES = 40
+# 1 s counts as this many pixels on the simplification axis, so the 0.04 s
+# corner that turns a glide into a cut is not flattened away.
+_RDP_TIME_SCALE = 50.0
+
+
+def _dedupe_points(points: list) -> list:
+    """Keep strictly increasing timestamps; the later value wins a tie."""
+    out = []
+    for point in points:
+        if out and point[0] <= out[-1][0]:
+            out[-1] = point
+            continue
+        out.append(point)
+    return out
+
+
+def _rdp_keep(points: list, eps: float) -> list:
+    """Ramer-Douglas-Peucker indices over (t, x, y), iterative form."""
+    n = len(points)
+    if n <= 2:
+        return list(range(n))
+    keep = [False] * n
+    keep[0] = keep[-1] = True
+    stack = [(0, n - 1)]
+    eps_sq = eps * eps
+    while stack:
+        a, b = stack.pop()
+        if b <= a + 1:
+            continue
+        ta, xa, ya = points[a][0], points[a][1], points[a][2]
+        tb, xb, yb = points[b][0], points[b][1], points[b][2]
+        dt = (tb - ta) * _RDP_TIME_SCALE
+        dx, dy = xb - xa, yb - ya
+        seg_sq = dt * dt + dx * dx + dy * dy
+        best_sq, best_i = -1.0, None
+        for i in range(a + 1, b):
+            ti = (points[i][0] - ta) * _RDP_TIME_SCALE
+            xi, yi = points[i][1] - xa, points[i][2] - ya
+            if seg_sq <= 0:
+                dist_sq = ti * ti + xi * xi + yi * yi
+            else:
+                u = (ti * dt + xi * dx + yi * dy) / seg_sq
+                u = 0.0 if u < 0 else (1.0 if u > 1 else u)
+                dist_sq = ((ti - u * dt) ** 2
+                           + (xi - u * dx) ** 2
+                           + (yi - u * dy) ** 2)
+            if dist_sq > best_sq:
+                best_sq, best_i = dist_sq, i
+        if best_i is not None and best_sq > eps_sq:
+            keep[best_i] = True
+            stack.append((a, best_i))
+            stack.append((best_i, b))
+    return [i for i, kept in enumerate(keep) if kept]
+
+
+def simplify_trajectory_points(points: list,
+                               max_points: int = MAX_CROP_KEYFRAMES) -> list:
+    """Reduce a crop trajectory to at most ``max_points`` keyframes.
+
+    Keeps the shape rather than every sample: corners (a jump to another
+    speaker, a shot change) survive because dropping one would deviate by far
+    more than the tolerance, while a slow pan sampled every half second
+    collapses to its endpoints. The linear interpolation the filter applies
+    between keyframes reconstructs the rest. This exists because ffmpeg's
+    expression evaluator fails outright past roughly 100 nested segments; the
+    failure surfaced as "Failed to configure input pad" and a static 16:9
+    fallback, not as a warning anyone noticed.
+    """
+    pts = _dedupe_points(list(points))
+    if len(pts) <= max_points or max_points < 2:
+        return pts
+    eps = 2.0
+    while eps <= 128.0:
+        kept = [pts[i] for i in _rdp_keep(pts, eps)]
+        if len(kept) <= max_points:
+            return kept
+        eps *= 2.0
+    # Degenerate input (noisy every frame): sample uniformly, endpoints kept.
+    step = (len(pts) - 1) / (max_points - 1)
+    picks = sorted({int(round(i * step)) for i in range(max_points)})
+    return [pts[i] for i in picks]
+
+
 def _piecewise_expr(points: list, coord_idx: int) -> str:
     """Nested if(lt(t, ...)) expression interpolating one coordinate over time.
 
@@ -90,7 +181,12 @@ def _piecewise_expr(points: list, coord_idx: int) -> str:
     backwards: each keyframe wraps the previous result, and the innermost value
     holds the last keyframe. The clip() in every segment clamps the
     interpolation, which also freezes the first position before t0.
+
+    The keyframes are decimated first (see ``simplify_trajectory_points``):
+    past ~100 nested levels ffmpeg refuses the whole expression, which is how
+    job 121's longer clips fell back to an un-cropped 1920x960 render.
     """
+    points = simplify_trajectory_points(points)
     def seg_expr(p1, p2):
         t1, a1 = p1[0], p1[coord_idx]
         t2, a2 = p2[0], p2[coord_idx]

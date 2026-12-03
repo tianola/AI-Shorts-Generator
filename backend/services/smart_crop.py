@@ -67,7 +67,17 @@ def smart_crop_video(
         "-movflags", "+faststart", output_file,
     ]
     creationflags = 0x08000000 if os.name == "nt" else 0  # CREATE_NO_WINDOW
-    subprocess.run(cmd, check=True, capture_output=True, creationflags=creationflags,
-                   timeout=ENCODE_TIMEOUT_S)
+    proc = subprocess.run(cmd, capture_output=True, creationflags=creationflags,
+                          timeout=ENCODE_TIMEOUT_S)
+    if proc.returncode != 0:
+        # check=True would report only "returned non-zero exit status N"; the
+        # ffmpeg reason (an unparsable x expression, a missing font) is in the
+        # captured stderr and is what makes a failed conversion diagnosable
+        # from the job log alone.
+        tail = (proc.stderr or b"").decode("utf-8", "replace").strip().splitlines()[-12:]
+        raise RuntimeError(
+            f"vertical conversion failed (ffmpeg rc={proc.returncode}): "
+            + " | ".join(tail)
+        )
     job_info(0, f"Vertical conversion ({mode}): {output_file}")
     return output_file

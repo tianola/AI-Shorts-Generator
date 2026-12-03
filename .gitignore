@@ -2,6 +2,7 @@
 .env
 *.env
 *.env.backup
+.env.bak*
 .vs/
 .venv/
 backend/.venv/
