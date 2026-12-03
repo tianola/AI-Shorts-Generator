@@ -343,14 +343,19 @@ for f in backend/static/js/*.js; do node --check "$f"; done   # frontend syntax
 
 - CI runs the suite and the lint gate on every pull request and every push to
   `master` (`.github/workflows/ci.yml`). Measured on this checkout on
-  2026-12-03: `ruff check backend --select F,E9` passes and pytest collects
-  **1282 tests** from the root.
+  2026-12-03, running from the root with the CI flags: **1281 passed, 1 skipped**
+  (1282 collected) in about 3m20s, and `ruff check backend --select F,E9`
+  reports *All checks passed!*.
 - Run pytest from the **root**, not from `backend/`: `pytest.ini` lives there,
   and a root `.env` can otherwise change deployment values that the tests read.
-- Tests never call a real LLM, and every ffmpeg invocation carries a `timeout=`.
-  The ffmpeg-dependent tests (crop expressions, visual regression, A/B checks)
-  are real runs and are skipped when ffmpeg or the assets are missing, so a
-  passing local suite can be smaller than the CI one - check the skip count.
+- The suite is kept off the paid APIs by `backend/tests/conftest.py`, which
+  blanks `ANTHROPIC_API_KEY` (an env var outranks `.env`, so the clip selector
+  stays on its fakes) and sets `CAPTION_FIX_ENABLED=false`. The ffmpeg-dependent
+  tests (crop expressions, visual regression, A/B checks) are real runs and are
+  skipped when ffmpeg or the assets are missing, so a passing local suite can be
+  smaller than the CI one - check the skip count. Encoding calls in the render
+  path carry a `timeout=`; a few peripheral services and scripts still shell out
+  without one.
 - Visual regression baselines: `cd backend && python scripts/visual_baseline.py
   capture` re-approves the golden frames after a deliberate visual change, and
   the change is only accepted once someone has looked at the frames.
