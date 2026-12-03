@@ -32,9 +32,16 @@ def pin_clip_range(monkeypatch):
 
 def test_the_shipped_defaults_allow_a_story_up_to_a_minute():
     """30 s cut half of job 113's clips mid-sentence; 60 s is a ceiling, and the
-    prompt still aims at 25-45 s."""
-    assert settings.MIN_CLIP_SECONDS == 30
-    assert settings.MAX_CLIP_SECONDS == 60
+    prompt still aims at 25-45 s.
+
+    Reads the model defaults, not the loaded settings: running pytest from the
+    repo root picks up the compose ``.env`` (20/30), which is a deployment
+    choice and would make this a test of the user's environment.
+    """
+    from config import Settings
+
+    assert Settings.model_fields["MIN_CLIP_SECONDS"].default == 30
+    assert Settings.model_fields["MAX_CLIP_SECONDS"].default == 60
 
 
 @pytest.mark.asyncio

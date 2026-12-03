@@ -50,8 +50,6 @@ MIN_BINDING_PRESENCE = 0.50      # a voice's own picture is on screen most of it
 BINDING_DOMINANCE = 1.3          # ...and clearly ahead of the runner-up track
 ATTENTION_MIN_IMPORTANCE = 0.6   # the narration must be clearly about the thing
 ATTENTION_MIN_VISIBILITY = 0.34  # ...and the camera must show it this often in that window
-ATTENTION_MIN_IMPORTANCE = 0.6   # narration must be clearly about the thing to move the crop
-ATTENTION_MIN_VISIBILITY = 0.34  # ...and the camera must show it this often in that window
 
 _CACHE: "Dict[str, Dict[str, Any]]" = {}
 _CACHE_ORDER: List[str] = []

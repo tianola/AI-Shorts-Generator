@@ -57,7 +57,7 @@ Earlier on the same line of work (before Phase 0): LLM health indicator (`servic
 - Full suite at Phase 7 commit: 1178 passed, 1 skipped. Phase 9 adds `tests/test_visual_regression.py` and `tests/visual/` (18 passed in isolation); full suite not rerun since.
 - Real data: job 117 clips 3 and 5 `passed`; missing file -> `failed`; 11 s effects render -> `review` (true peak -0.04 dBTP).
 - A/B check on a 12 s real render: zoom, shake, flash, tint all `visible`; plain vs plain none visible. Control frame SSIM 0.9965 / PSNR 49 dB; tint frame PSNR 33 dB (SSIM alone barely moves, so PSNR is part of the rule).
-- Golden scene `tests/visual/baselines/scene/` (4 frames: title, caption, zoom, tint) approved by Claude after viewing, not yet by the user. Re-approve with `python scripts/visual_baseline.py capture` after looking at the frames.
+- Golden scene `tests/visual/baselines/scene/` (4 frames: title, caption, zoom, tint) approved by Claude after viewing, not yet by the user. Re-approve with `python scripts/visual_baseline.py capture` after looking at the frames. Re-captured 2026-12-03 after the "title high" placement change (b80a92e) made the old baseline fail at SSIM 0.84; the only visible difference was the title's vertical position.
 - 2026-11-22 Phase 9 finish (worktree `claude/editing-intelligence-recovery-925a80`, fast-forwarded to 1fb03ee, Phase 9 applied on top, uncommitted):
   - `tests/test_ab_check.py` (16 tests: control moment, visible rules for SSIM and PSNR, speed mapping 1/speed, 12-item cap, failed frames, report file) and `tests/test_editing_api.py` (16 tests, parameters counted: GET/POST guards 404/409, corrupt timeline, speed from manifest, 500 leaves no report). Frame comparison faked there; real ffmpeg covered by `test_visual_regression.py`.
   - `timeline_view.js` reviewed: all model text via `textContent`, errors shown in the panel, no change needed. Wired: `<details id="studioEditDetails">` + `#studioEditPanel` in `templates/index.html`, `studio.js` loads it on first open per clip, resets on open/close. CSS `.edit-*` added to `static/styles.css`. `node --check` passes for every `static/js` module (CI method).
@@ -66,7 +66,8 @@ Earlier on the same line of work (before Phase 0): LLM health indicator (`servic
   - Two full-suite failures found and fixed: (1) `test_burned_in_title` read the `_rsp(` call text, which Phase 9 moved into `_rsp_args`; the test now reads that block. (2) `/media` guard blocked every file under a dot-folder above the storage root (the worktree lives under `.claude\`); the guard now checks only the path inside `STORAGE_ROOT`.
 
 ## Known issues and findings
-- True peak -0.04 dBTP on the test render although loudnorm targets -1.5 (AAC/loudnorm overshoot, or the anti-fingerprint chain). Not fixed.
+- True peak explained and fixed 2026-12-03: the anti-fingerprint pass adds a +2 dB low shelf AFTER the loudnorm stage that set the -1.5 dBTP ceiling, so the delivered peak rose to about -0.3 dBTP (measured: -1.7 dBTP on the delivered file, -0.7 after the EQ alone, -0.3 after loudnorm(-1.5) + EQ). `services/anti_copyright.py` now ends the audio chain with `alimiter=limit=0.841:level=false:latency=true`; measured -1.5 dBTP on a hot tone and on a real clip. Test: `test_transform_keeps_the_delivered_true_peak_under_the_ceiling`.
+- Crop trajectory expressions have a hard length limit in ffmpeg, not a time limit: ffmpeg 9.0.2 refuses a crop x/y expression past roughly 100 nested `if()` levels ("Failed to configure input pad"). A 49-60 s clip sampled every 0.5 s produced 120-200 keyframes, so job 121's longer clips failed the single pass and the sequential vertical conversion, leaving 1920x960 files. `services/vertical._piecewise_expr` now decimates the trajectory with RDP to at most 40 keyframes (jump corners preserved, endpoints kept); verified on the real failing window at 1080x1920.
 - Anti-fingerprint is a second full encode (+2% speed, hue 6, saturation 1.05, pitch +1.5 semitones). Timeline times are pre-speed; findings store both `timestamp_clip` and `timestamp_final`. Fold-in study not done. No change will be tuned to defeat Content ID; the transform is only made correct, bounded and measurable.
 - `services/anti_copyright.py` states a Content-ID purpose; platform/copyright risk of other people's content is the user's to weigh.
 - Re-render (`api/clips.py::_rerender_media`) still uses the old sequential pipeline: no effects, no sound design, no timeline, no quality check, no popup/layout parity. Re-rendering a clip therefore loses the new edits. Deferred.
@@ -82,13 +83,27 @@ Earlier on the same line of work (before Phase 0): LLM health indicator (`servic
 3. User: look at the baseline frames and the first real clips; decide whether `RENDER_PLAIN_PREVIEW` and `EDITORIAL_EVALUATOR_ENABLED` go on.
 4. Re-render parity: make `_rerender_media` reuse the worker's single-pass builder (timeline, effects, sound, popups, layout, quality). Fix style precedence at the same time.
 5. Anti-fingerprint study (`scripts/compare_antifp.py`, plan 7.4 table); fold into the single pass only if every row passes; otherwise keep the second pass, bound it, and measure final loudness.
-6. Fix or explain the -0.04 dBTP true peak.
+6. ~~Fix or explain the -0.04 dBTP true peak.~~ Done 2026-12-03 (EQ after loudnorm; alimiter restores -1.5 dBTP).
 7. `scripts/reproduce_render.py` (re-render from a manifest; SSIM >= 0.999, audio difference under a threshold).
 8. Editorial calibration on 5 user-labelled clips; only then allow corrections.
 9. Phase 8 music (optional, licensed assets only).
 10. Project skills `shorts-render-verify` and `shorts-editing-rules` in `.claude/skills/` + CLAUDE.md pointer.
 11. Verify or replace the 31 older SFX placeholders.
 12. Push the branch and open a PR (PR #2 belongs to the older branch).
+
+## Status 2026-12-03 (after job 121)
+
+- Done: true-peak cause explained and fixed (`alimiter` after the EQ, item 6);
+  crop-expression limit fixed in `services/vertical.py` plus
+  `tests/test_crop_expression_limit.py`; `smart_crop.py` now surfaces ffmpeg
+  stderr; visual baseline re-captured after `b80a92e`; clip-judging and
+  clip-selector tests now assert the shipped defaults, not the local `.env`.
+  Full suite 1274 passed, 1 skipped; ruff clean. See `docs/CHANGELOG.md`.
+- Open: restart `ShortsBackend`/`ShortsWorker` and re-render job 121 clips
+  1/3/4/6; re-render parity (item 4); `scripts/reproduce_render.py` (item 7);
+  editorial calibration (item 8); Phase 8 music (item 9); user approval of the
+  baseline frames (item 3); local OmniRoute is offline, so fallback-derived
+  copy needs review before publishing.
 
 ## How to run and test
 - Interpreter: `backend/.venv/Scripts/python.exe` (never the system Python). Set `PYTHONIOENCODING=utf-8`.
