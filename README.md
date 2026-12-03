@@ -28,6 +28,8 @@
 - **`backend/`** — Built with FastAPI. Contains the worker, API, config, service layers, and tracking algorithms.
 - **`storage/`** — SQLite databases (`app.db`) and user media (`storage/jobs/<job_id>`).
 - **`n8n_workflows/`** — Automations to trigger pipelines externally.
+- **`docs/`** — Longer references: [docs/CHANGELOG.md](docs/CHANGELOG.md) (what changed and when), [docs/EDITING_INTELLIGENCE.md](docs/EDITING_INTELLIGENCE.md) (the editing pipeline and its open issues), [docs/OPERATIONS.md](docs/OPERATIONS.md), [docs/SHORTS_PACKAGING.md](docs/SHORTS_PACKAGING.md).
+- **`.memory/`** — Notes for agents working in the repo: `.memory/HANDOFF.md` is the latest operational snapshot (read it first), then `.memory/STATE.md` before changing the pipeline. See also [AGENTS.md](AGENTS.md).
 
 ---
 
@@ -100,9 +102,16 @@ that exits after `SHORTS_IDLE_RESTART_SECONDS` (default 600) of no HTTP traffic
 so NSSM reloads fresh code. **The service hosts the API only.** The worker that
 claims and renders jobs (`python worker.py`) is a *separate* process: the API
 never starts it, so if the worker dies, jobs sit at `created` and nothing
-renders until it is relaunched. Run the worker as its own service or keep a
-terminal on it. The install script needs an elevated prompt and expects the
-venv at `backend\.venv` (a junction to the root `.venv` works).
+renders until it is relaunched. `backend/install_shorts_worker_service.bat`
+registers that worker as its own `ShortsWorker` service, which is how this
+machine runs it; keep a terminal on it only if you skip that install. The
+install scripts need an elevated prompt and expect the venv at `backend\.venv`
+(a junction to the root `.venv` works).
+
+After any code change, **restart both** (`Restart-Service ShortsBackend,
+ShortsWorker` from an elevated prompt). A running worker keeps rendering with
+the code it loaded at start-up, so a fix that is already on disk does nothing
+until it restarts.
 
 ---
 
@@ -281,7 +290,8 @@ Rendering is ffmpeg-bound and a single encode already uses every core, so N
 concurrent jobs on one machine do not finish N times faster - they mostly wait
 on each other. Cap the encoder when you scale: with 8 cores and 2 workers at 2
 jobs each, set `WORKER_FFMPEG_THREADS=2` (in the shell or a `.env` next to
-`docker-compose.yml`) so the renders split the machine instead of fighting over
+`docker-compose.yml`; compose passes it into the container as `FFMPEG_THREADS`)
+so the renders split the machine instead of fighting over
 it. `WORKER_MAX_JOBS` controls jobs-per-worker (arq concurrency) and defaults to
 `2`.
 
@@ -318,6 +328,56 @@ n8n webhook basic auth is off by default. Turn it on by setting
 password, because a committed `admin`/`admin123` is readable by everyone who can
 read the repository. It guards the `/webhook` endpoints only; the n8n editor has
 its own owner account, created in the browser the first time you open it.
+
+---
+
+## 🧪 Tests and verification
+
+From the repo root (the commands CI runs):
+
+```bash
+python -m pytest -q --timeout=180        # backend suite
+ruff check backend --select F,E9         # lint gate used by CI
+for f in backend/static/js/*.js; do node --check "$f"; done   # frontend syntax
+```
+
+- CI runs the suite and the lint gate on every pull request and every push to
+  `master` (`.github/workflows/ci.yml`). Measured on this checkout on
+  2026-12-03: `ruff check backend --select F,E9` passes and pytest collects
+  **1282 tests** from the root.
+- Run pytest from the **root**, not from `backend/`: `pytest.ini` lives there,
+  and a root `.env` can otherwise change deployment values that the tests read.
+- Tests never call a real LLM, and every ffmpeg invocation carries a `timeout=`.
+  The ffmpeg-dependent tests (crop expressions, visual regression, A/B checks)
+  are real runs and are skipped when ffmpeg or the assets are missing, so a
+  passing local suite can be smaller than the CI one - check the skip count.
+- Visual regression baselines: `cd backend && python scripts/visual_baseline.py
+  capture` re-approves the golden frames after a deliberate visual change, and
+  the change is only accepted once someone has looked at the frames.
+- `backend/tests/visual/` and the crop/true-peak tests are the fast way to see
+  whether a render change actually took effect; a job's own
+  `quality.json` / `render_manifest.json` are the slow, real answer.
+
+---
+
+## 🔧 Recent changes (2026-12-03)
+
+- **Long crop trajectories are decimated before they reach ffmpeg.** ffmpeg 9
+  stops configuring a crop x/y expression past roughly 100 nested `if()`
+  levels, and a 60 s clip sampled every 0.5 s produced 120-200 keyframes, so
+  the vertical conversion failed and left un-cropped 1920x960 output.
+  `backend/services/vertical.py` now simplifies the trajectory with
+  Ramer-Douglas-Peucker to `MAX_CROP_KEYFRAMES = 40`, keeping endpoints and
+  jump corners.
+- **The delivered true peak is capped after the EQ.** The anti-fingerprint pass
+  adds its shelves *after* the loudnorm stage set the ceiling, so the file came
+  in around -0.3 dBTP instead of -1.5. `backend/services/anti_copyright.py`
+  ends the audio chain with an `alimiter` at the linear equivalent of
+  `LOUDNORM_TARGET_TP`.
+- **Failed conversions now report why.** `backend/services/smart_crop.py`
+  raises with the last lines of ffmpeg stderr instead of a bare non-zero exit.
+- Full list, including the test and baseline changes, in
+  [docs/CHANGELOG.md](docs/CHANGELOG.md).
 
 ---
 
